@@ -390,6 +390,7 @@ func TestClaudeCodeMessagesHeaderOrder_Issue8842_LowercaseAfterXApp(t *testing.T
 		"X-Stainless-Timeout",
 		"anthropic-beta",
 		"anthropic-dangerous-direct-browser-access",
+		"anthropic-dispatch-id", // fleet patch: Claude Code 2.1.321 order
 		"anthropic-version",
 		"x-app",
 		"x-claude-code-prompt-id",
@@ -441,6 +442,7 @@ func TestClaudeCodeMessagesHeaderOrder_Issue8842_LowercaseAfterXApp(t *testing.T
 		"X-Stainless-Timeout: 600",
 		"Anthropic-Beta: claude-code-20250219",
 		"Anthropic-Dangerous-Direct-Browser-Access: true",
+		"Anthropic-Dispatch-Id: v2d",
 		"Anthropic-Version: 2023-06-01",
 		"X-App: cli",
 		"X-Client-Request-Id: 33333333-4444-4555-8666-777777777777",

@@ -286,6 +286,7 @@ var claudeCodeMessagesHeaderOrder = []string{
 	"X-Stainless-Timeout",
 	"anthropic-beta",
 	"anthropic-dangerous-direct-browser-access",
+	"anthropic-dispatch-id", // Claude Code 2.1.321 order
 	"anthropic-version",
 	"x-app",
 	"x-claude-code-prompt-id",

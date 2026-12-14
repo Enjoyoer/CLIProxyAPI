@@ -1788,6 +1788,7 @@ func retryRoundAvailabilityForAuth(auth *Auth, model string, now time.Time) (boo
 }
 
 func retryRoundAvailabilityForAuthForRequest(ctx context.Context, auth *Auth, model string, now time.Time, clientHeaders ...http.Header) (bool, time.Time) {
+	auth = authForModelQuota(auth, model, now)
 	blocked, reason, next := isAuthBlockedForModelForRequest(ctx, auth, model, now, clientHeaders...)
 	if !blocked {
 		return true, time.Time{}
@@ -1834,6 +1835,7 @@ func retryRoundAvailabilityForAuthForRequest(ctx context.Context, auth *Auth, mo
 // A sibling model's quota and an expired quota marker are history, not a
 // live gate: the just-attempted failure's own deadline governs instead.
 func hasLiveQuotaCooldown(auth *Auth, model string, now time.Time) bool {
+	auth = authForModelQuota(auth, model, now)
 	if auth == nil {
 		return false
 	}

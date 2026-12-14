@@ -63,6 +63,7 @@ type routingRuntimeState struct {
 	sessionAffinitySubagents      bool
 	sessionAffinityRebindOn       string
 	sessionAffinityRebindOnModels []string
+	sessionAffinityReleaseSpill   bool
 }
 
 func (s routingRuntimeState) sameSelectorConfigExceptRebindOnModels(other routingRuntimeState) bool {
@@ -70,7 +71,8 @@ func (s routingRuntimeState) sameSelectorConfigExceptRebindOnModels(other routin
 		s.sessionAffinity == other.sessionAffinity &&
 		s.sessionAffinityTTL == other.sessionAffinityTTL &&
 		s.sessionAffinitySubagents == other.sessionAffinitySubagents &&
-		s.sessionAffinityRebindOn == other.sessionAffinityRebindOn
+		s.sessionAffinityRebindOn == other.sessionAffinityRebindOn &&
+		s.sessionAffinityReleaseSpill == other.sessionAffinityReleaseSpill
 }
 
 func (s routingRuntimeState) equal(other routingRuntimeState) bool {
@@ -115,6 +117,7 @@ func normalizedRoutingRuntimeState(cfg *config.Config) routingRuntimeState {
 			state.sessionAffinityRebindOn = coreauth.SessionAffinityRebindOnNever
 		}
 		state.sessionAffinityRebindOnModels = coreauth.NormalizeSessionAffinityRebindOnModels(cfg.Routing.SessionAffinityRebindOnModels)
+		state.sessionAffinityReleaseSpill = cfg.Routing.SessionAffinityReleaseSpill
 	}
 	return state
 }
@@ -145,6 +148,7 @@ func newRoutingSelectorWithExisting(state routingRuntimeState, existing coreauth
 			SubagentAffinity: &subagents,
 			RebindOn:         state.sessionAffinityRebindOn,
 			RebindOnModels:   state.sessionAffinityRebindOnModels,
+			ReleaseSpill:     state.sessionAffinityReleaseSpill,
 		})
 	}
 	return selector

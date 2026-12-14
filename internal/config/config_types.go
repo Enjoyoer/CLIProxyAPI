@@ -897,6 +897,13 @@ type RoutingConfig struct {
 	// Matching ignores case and thinking suffixes (e.g. "claude-fable-5-2(high)" matches
 	// "claude-fable-5-2"). Empty by default. Ignored when SessionAffinity is false.
 	SessionAffinityRebindOnModels []string `yaml:"session-affinity-rebind-on-models,omitempty" json:"session-affinity-rebind-on-models,omitempty"`
+
+	// SessionAffinityReleaseSpill releases a session bound to a negative-priority ("spill")
+	// credential back to the highest available priority tier as soon as a credential there is
+	// available again, instead of keeping the spill binding until it fails or expires.
+	// For spill bindings it takes precedence over SessionAffinityRebindOn (including "never").
+	// Default: false. Ignored when SessionAffinity is false.
+	SessionAffinityReleaseSpill bool `yaml:"session-affinity-release-spill,omitempty" json:"session-affinity-release-spill,omitempty"`
 }
 
 // OAuthModelAlias defines a model ID alias for a specific channel.

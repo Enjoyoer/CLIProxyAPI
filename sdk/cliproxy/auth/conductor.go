@@ -97,6 +97,8 @@ type Result struct {
 	// evidence that the credential can serve again, so it may release an active
 	// credential_quota cooldown that ordinary client traffic must leave in place.
 	OperatorVerify bool
+	// operatorVerifyModel is the actual target probed, before route-state accounting.
+	operatorVerifyModel string
 	// RetryAfter carries a provider supplied retry hint (e.g. 429 retryDelay).
 	RetryAfter *time.Duration
 	// CredentialScope indicates that the failure affects the whole credential across models (e.g. Anthropic 5h/7d unified limits).

@@ -28,6 +28,10 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// claudeDispatchIDDefault is the Anthropic-Dispatch-Id that Claude Code 2.1.321
+// sends; it comes from a server-side flag and was this value on every measured account.
+const claudeDispatchIDDefault = "v2d"
+
 const (
 	claudeTokenCountingBeta          = "token-counting-2024-11-01"
 	claudeFastModeBeta               = "fast-mode-2026-02-01"
@@ -1042,9 +1046,21 @@ func withClaudeAdvisorToolBeta(betas string) string {
 			seen[beta] = true
 		}
 	}
+	// Claude Code 2.1.321 sends thinking-token-count after prompt-caching-scope and
+	// advisor-tool right before it; older layouts carry it near the front.
+	tokenCountAfterScope := false
+	for _, beta := range parts {
+		if beta == "prompt-caching-scope-2026-01-05" {
+			tokenCountAfterScope = true
+		}
+		if beta == claudeThinkingTokenCountBeta {
+			break
+		}
+	}
 	insertAt := len(parts)
 	for index, beta := range parts {
-		if beta == claudeAdvancedToolUseBeta ||
+		if (tokenCountAfterScope && beta == claudeThinkingTokenCountBeta) ||
+			beta == claudeAdvancedToolUseBeta ||
 			beta == claudeEffortBeta ||
 			beta == claudeServerSideFallbackBeta ||
 			beta == claudeFallbackCreditBeta ||
@@ -1919,6 +1935,7 @@ func applyClaudeHeadersWithDeviceProfile(
 			"X-Claude-Code-Request-Class",
 			"X-Claude-Code-Prompt-Id",
 			"X-Claude-Code-Sandy-Plover",
+			"Anthropic-Dispatch-Id",
 			"X-Claude-Code-Agent-Type",
 			"X-Claude-Code-Prev-Tool-Durations",
 			"X-Claude-Code-Compaction",
@@ -1929,12 +1946,24 @@ func applyClaudeHeadersWithDeviceProfile(
 			}
 		}
 	}
-	// Complete first-party Claude Code request headers when sending /v1/messages
-	// upstream to api.anthropic.com under a CLI fingerprint (both cloaked and
-	// passthrough). Real Claude Code omits these when ANTHROPIC_BASE_URL points
-	// to a proxy. Unconfirmed caller values are never forwarded; CPA sets
-	// authoritative defaults instead.
-	if isAnthropicBase && !countTokens && !helperProfile && !wirePolicy.Uncloak && !wirePolicy.ExplicitNever && !helps.IsClaudeProbeOrHelperRequest(body) {
+	// Claude Code 2.1.321 sends these on every first-party Messages call. The
+	// dispatch id comes from a server-side feature flag (claudeDispatchIDDefault). sandy-plover lists the tools the conversation used,
+	// rebuilt from the body. The prompt id mirrors cc_prompt_id in the billing
+	// block, which only main-thread turns carry.
+	if !confirmedClaudeCode && isAnthropicBase && !countTokens {
+		class := "main"
+		if helperProfile || helps.IsClaudeProbeOrHelperRequest(body) {
+			class = "auxiliary"
+		}
+		r.Header.Set("Anthropic-Dispatch-Id", claudeDispatchIDDefault)
+		r.Header.Set("X-Claude-Code-Request-Class", class)
+		r.Header.Set("X-Claude-Code-Sandy-Plover", helps.ClaudeToolsUsedHeader(body))
+		if promptID := claudeBillingPromptID(body); promptID != "" && class == "main" {
+			r.Header.Set("X-Claude-Code-Prompt-Id", promptID)
+		}
+	} else if isAnthropicBase && !countTokens && !helperProfile && !wirePolicy.Uncloak && !wirePolicy.ExplicitNever && !helps.IsClaudeProbeOrHelperRequest(body) {
+		// Upstream (v8.1.25): complete a confirmed Claude Code caller's missing first-party
+		// headers. Unconfirmed callers take the fleet branch above.
 		isSubagent := helps.IsClaudeSubagentRequest(incomingHeaders, body)
 		if !isSubagent && r.Header.Get("X-Claude-Code-Request-Class") == "" {
 			r.Header.Set("X-Claude-Code-Request-Class", "main")
@@ -2077,6 +2106,8 @@ var claudeWireHeaderCasing = map[string]string{
 	"X-Client-Request-Id":         "x-client-request-id",
 
 	"Anthropic-Dangerous-Direct-Browser-Access": "anthropic-dangerous-direct-browser-access",
+	// Claude Code 2.1.321 headers, sent lowercase.
+	"Anthropic-Dispatch-Id": "anthropic-dispatch-id",
 }
 
 // applyClaudeWireHeaderCasing restores the header name casing of the real client.
@@ -2109,6 +2140,36 @@ func applyClaudeWireHeaderCasing(r *http.Request) {
 		delete(r.Header, canonical)
 		r.Header[wire] = values
 	}
+}
+
+// claudeBillingPromptID returns cc_prompt_id from the x-anthropic-billing-header
+// system block, or "" when the body has none or the value is not a UUID.
+func claudeBillingPromptID(body []byte) string {
+	system := ojson.GetBytesNoCopy(body, "system")
+	if !system.IsArray() {
+		return ""
+	}
+	for _, block := range system.Array() {
+		text := block.Get("text").String()
+		if !strings.HasPrefix(text, "x-anthropic-billing-header:") {
+			continue
+		}
+		_, rest, found := strings.Cut(text, "cc_prompt_id=")
+		if !found {
+			return ""
+		}
+		id, _, terminated := strings.Cut(rest, ";")
+		if !terminated || len(id) != 36 {
+			return ""
+		}
+		for _, c := range id {
+			if !(c == '-' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+				return ""
+			}
+		}
+		return id
+	}
+	return ""
 }
 
 func claudeCreds(a *cliproxyauth.Auth) (apiKey, baseURL string) {

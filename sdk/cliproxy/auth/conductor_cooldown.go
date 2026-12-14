@@ -1140,7 +1140,7 @@ func restoreCredentialCooldown(auth *Auth, record CooldownStateRecord, now time.
 	sameOuter := projected && isWrappedRecord && state.NextRetryAfter.Equal(record.NextRetryAfter) && cooldownQuotaEqual(state.Quota, record.Quota) &&
 		cooldownErrorEqual(state.LastError, record.LastError)
 	if liveShadow == nil && !sameOuter && !state.credentialQuotaPropagated && state.Quota.Reason != "credential_quota" &&
-		isModelStateActiveCooldown(state, now) && !isDevinQuotaExhaustionMessage(devinStateErrorText(state)) {
+		isModelStateActiveCooldown(state, now) && !isLegacyDevinCredentialQuota(auth, model, devinStateErrorText(state)) {
 		liveShadow = state.cloneShallow()
 	}
 	wasLiveWrapped := state.credentialQuotaPropagated || state.Quota.Reason == "credential_quota" ||
@@ -1179,7 +1179,7 @@ func restoreCredentialCooldown(auth *Auth, record CooldownStateRecord, now time.
 		// the model's independent layer (unless it is itself a legacy
 		// credential-derived exhaustion state); the merged outer fields keep
 		// presenting the propagated credential quota.
-		if !isDevinQuotaExhaustionMessage(devinRecordErrorText(record)) {
+		if !isLegacyDevinCredentialQuota(auth, model, devinRecordErrorText(record)) {
 			recordShadow := &ModelState{
 				Unavailable:                     true,
 				Status:                          StatusError,
@@ -2466,6 +2466,11 @@ func applyCredentialResult(ctx context.Context, auth *Auth, result Result, model
 	}
 	hadAccountRetry := auth.credentialRetryAfter.After(now)
 	result.CredentialScope = policy.CredentialScopedFailure(auth.Provider, result.Error, result.CredentialScope)
+	// A fresh SWE-2 refusal still cools SWE-2 itself; it is not an inherited quota block.
+	modelQuotaExempt := isDevinQuotaExemptModel(auth, modelKey)
+	if result.CredentialScope && statusCodeFromResult(result.Error) == http.StatusTooManyRequests && modelQuotaExempt {
+		result.CredentialScope = false
+	}
 
 	// retainModelCooldown pins a still-live model cooldown against a success
 	// from an execution dispatched before that cooldown was recorded. Such a
@@ -2491,8 +2496,13 @@ func applyCredentialResult(ctx context.Context, auth *Auth, result Result, model
 
 	isDisabled := auth.Disabled || auth.Status == StatusDisabled
 	if result.Success {
+		quotaProofModel := result.operatorVerifyModel
+		if quotaProofModel == "" {
+			quotaProofModel = modelKey
+		}
+		// A probe that bypasses the shared Devin quota cannot establish that it recovered.
 		if result.OperatorVerify && result.CompletedResponse && !result.SkipQuotaObservation &&
-			!isDisabled && !wasTerminalUnauthorized &&
+			!isDevinQuotaExemptModel(auth, quotaProofModel) && !isDisabled && !wasTerminalUnauthorized &&
 			!retainModelCooldown && !retainAuthCooldown && !retainCredentialRetry && !retainCredentialQuota &&
 			auth.Quota.Reason == "credential_quota" && auth.Quota.NextRecoverAt.After(now) {
 			// A completed, operator-triggered account-pinned verify dispatched after the
@@ -2562,12 +2572,10 @@ func applyCredentialResult(ctx context.Context, auth *Auth, result Result, model
 				}
 				state := ensureModelState(auth, modelKey)
 				modelState = state
-				// Normalize a naturally expired credential-quota wrap before
-				// applying a new result (issue #6690): reinstate the
-				// independent layer (or a clean slate) and drop stale wrap
-				// provenance so a future window snapshots fresh state.
+				// Drop stale wraps before applying a result (issue #6690). For
+				// exempt models the shared layer never applies, even if it is active.
 				if (state.credentialQuotaPropagated || state.Quota.Reason == "credential_quota") &&
-					!(auth.Quota.Exceeded && auth.Quota.Reason == "credential_quota" && auth.Quota.NextRecoverAt.After(now)) {
+					(modelQuotaExempt || !(auth.Quota.Exceeded && auth.Quota.Reason == "credential_quota" && auth.Quota.NextRecoverAt.After(now))) {
 					releaseModelWrap(state, now)
 				}
 				// Two-layer handling (issue #6690): while an auth-level
@@ -2579,7 +2587,7 @@ func applyCredentialResult(ctx context.Context, auth *Auth, result Result, model
 				// layer and are never independent.
 				outerState := state
 				savedOuterState := state.cloneShallow()
-				ownLayerPending := !result.CredentialScope &&
+				ownLayerPending := !modelQuotaExempt && !result.CredentialScope &&
 					auth.Quota.Reason == "credential_quota" && auth.Quota.NextRecoverAt.After(now)
 				if ownLayerPending {
 					if state.credentialQuotaShadow != nil {
@@ -3876,8 +3884,8 @@ func propagateCredentialQuotaToModelStatesLocked(auth *Auth, exclude *ModelState
 	if auth == nil {
 		return
 	}
-	for _, otherState := range auth.ModelStates {
-		if otherState == nil || otherState == exclude {
+	for model, otherState := range auth.ModelStates {
+		if otherState == nil || otherState == exclude || isDevinQuotaExemptModel(auth, model) {
 			continue
 		}
 		// Normalize a naturally expired wrap first (issue #6690) so a

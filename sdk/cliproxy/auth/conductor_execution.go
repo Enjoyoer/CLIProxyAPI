@@ -4992,21 +4992,22 @@ func (m *Manager) recordVerifyFailure(execCtx context.Context, auth *Auth, provi
 	m.MarkResult(execCtx, result)
 }
 
-func (m *Manager) completeVerifyInferenceSuccess(execCtx context.Context, auth *Auth, provider, stateModel, routeModel string, opts cliproxyexecutor.Options, accessToken string, credVersion, regEpoch, executionSeq uint64) (*Auth, error) {
+func (m *Manager) completeVerifyInferenceSuccess(execCtx context.Context, auth *Auth, provider, stateModel, routeModel, verifyModel string, opts cliproxyexecutor.Options, accessToken string, credVersion, regEpoch, executionSeq uint64) (*Auth, error) {
 	appliedVerification := m.markResult(execCtx, Result{
-		AuthID:            auth.ID,
-		Provider:          provider,
-		Model:             stateModel,
-		RouteModel:        routeModel,
-		Success:           true,
-		CompletedResponse: true,
-		OperatorVerify:    true,
-		Options:           opts,
-		AccessToken:       accessToken,
-		RefreshToken:      authRefreshToken(auth),
-		CredentialVersion: credVersion,
-		RegistrationEpoch: regEpoch,
-		ExecutionSeq:      executionSeq,
+		AuthID:              auth.ID,
+		Provider:            provider,
+		Model:               stateModel,
+		RouteModel:          routeModel,
+		Success:             true,
+		CompletedResponse:   true,
+		OperatorVerify:      true,
+		operatorVerifyModel: verifyModel,
+		Options:             opts,
+		AccessToken:         accessToken,
+		RefreshToken:        authRefreshToken(auth),
+		CredentialVersion:   credVersion,
+		RegistrationEpoch:   regEpoch,
+		ExecutionSeq:        executionSeq,
 	})
 	updated, okUpdated := m.GetByID(auth.ID)
 	if !okUpdated || updated == nil {
@@ -5249,7 +5250,7 @@ func (m *Manager) VerifyInference(ctx context.Context, id, model string) (*Auth,
 						updated, _ := m.GetByID(auth.ID)
 						return updated, incompleteErr
 					}
-					return m.completeVerifyInferenceSuccess(execCtx, auth, provider, stateModel, routeModel, opts, accessToken, credVersion, regEpoch, executionSeq)
+					return m.completeVerifyInferenceSuccess(execCtx, auth, provider, stateModel, routeModel, verifyModel, opts, accessToken, credVersion, regEpoch, executionSeq)
 				}
 			}
 			refreshed, okRefresh, errSuperseded := m.tryRefreshVerifyAuthAfterUnauthorized(newUpstreamAttemptContext(execCtx), auth, errStream, didRefreshOnUnauthorized, opts.Headers, credVersion, regEpoch)
@@ -5353,7 +5354,7 @@ func (m *Manager) VerifyInference(ctx context.Context, id, model string) (*Auth,
 			updated, _ := m.GetByID(auth.ID)
 			return updated, incompleteErr
 		}
-		return m.completeVerifyInferenceSuccess(execCtx, auth, provider, stateModel, routeModel, opts, accessToken, credVersion, regEpoch, executionSeq)
+		return m.completeVerifyInferenceSuccess(execCtx, auth, provider, stateModel, routeModel, verifyModel, opts, accessToken, credVersion, regEpoch, executionSeq)
 	}
 }
 

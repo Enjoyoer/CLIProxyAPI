@@ -1272,13 +1272,13 @@ func ApplyDevinQuotaRestoration(auth, existing *Auth, now time.Time) bool {
 // cleared (used by legacy Devin quota restoration).
 func releaseCredentialQuota(auth, existing *Auth, now time.Time, includeLegacyUnwrappedQuota bool) {
 	applyCooldownFields(&auth.Quota, QuotaState{})
-	for _, state := range auth.ModelStates {
+	for model, state := range auth.ModelStates {
 		if state == nil {
 			continue
 		}
 		reason := strings.TrimSpace(state.Quota.Reason)
 		wrapped := state.credentialQuotaPropagated || reason == "credential_quota"
-		if !state.Quota.Exceeded || (!wrapped && (!includeLegacyUnwrappedQuota || reason != "quota")) {
+		if !state.Quota.Exceeded || (!wrapped && (!includeLegacyUnwrappedQuota || reason != "quota" || isDevinQuotaExemptModel(auth, model))) {
 			continue
 		}
 		// A wrapped sibling carries its independent layer in the shadow.

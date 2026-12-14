@@ -327,6 +327,7 @@ func (m *Manager) clientModelProjectionForAuth(auth *Auth, routeModel string, no
 		targetKey = canonicalModelKey(targetModel)
 	}
 
+	auth = authForModelQuota(auth, targetKey, now)
 	state := existingModelState(auth, targetKey)
 	authDisabled := auth.Disabled || auth.Status == StatusDisabled
 	stateDisabled := state != nil && state.Status == StatusDisabled
@@ -503,6 +504,10 @@ func (m *Manager) filterExecutionModelsForRequest(ctx context.Context, auth *Aut
 	out := make([]string, 0, len(candidates))
 	for _, upstreamModel := range candidates {
 		stateModel := m.stateModelForExecution(auth, routeModel, upstreamModel, pooled)
+		if isDevinQuotaExemptModel(auth, stateModel) && !isDevinQuotaExemptModel(auth, upstreamModel) &&
+			auth.Quota.Exceeded && auth.Quota.Reason == credentialQuotaErrorCode && auth.Quota.NextRecoverAt.After(now) {
+			continue
+		}
 		blocked, _, _ := isAuthBlockedForModelForRequest(ctx, auth, stateModel, now, clientHeaders...)
 		if blocked {
 			continue

@@ -800,10 +800,13 @@ func TestClaudeExecutor_FirstPartySignalBoundaries_Issue8693(t *testing.T) {
 		}, cliproxyexecutor.Options{SourceFormat: sdktranslator.FormatClaude}); errProbe != nil {
 			t.Fatalf("Execute(probe) error = %v", errProbe)
 		}
-		for _, hdr := range []string{"X-Claude-Code-Request-Class", "X-Claude-Code-Prompt-Id", "X-Claude-Code-Sandy-Plover"} {
-			if got := helps.HeaderValueCaseInsensitive(seenHeaders, hdr); got != "" {
-				t.Errorf("quota probe unexpectedly sent %s = %q", hdr, got)
-			}
+		// Fleet patch: an unconfirmed caller's quota probe keeps the Claude Code 2.1.321 auxiliary
+		// class and tool list, and never a prompt id.
+		if got := helps.HeaderValueCaseInsensitive(seenHeaders, "X-Claude-Code-Request-Class"); got != "auxiliary" {
+			t.Errorf("quota probe X-Claude-Code-Request-Class = %q, want auxiliary", got)
+		}
+		if got := helps.HeaderValueCaseInsensitive(seenHeaders, "X-Claude-Code-Prompt-Id"); got != "" {
+			t.Errorf("quota probe unexpectedly sent X-Claude-Code-Prompt-Id = %q", got)
 		}
 	})
 }

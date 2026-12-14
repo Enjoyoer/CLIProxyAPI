@@ -3666,6 +3666,9 @@ func applyCloakingInternalDoc(
 	if errPrefix != nil {
 		return false, false, errPrefix
 	}
+	// With claude-code.caller-system-as-reminder, take the caller system blocks out
+	// before cloaking; they go back into the first user message below.
+	callerBlocks := takeCallerSystemForReminderDoc(doc, callerSystemAsReminder(cfg, policy.OAuth, settings.strictMode))
 	checkSystemInstructionsWithTurnOptionsDoc(
 		doc,
 		settings.strictMode,
@@ -3686,6 +3689,7 @@ func applyCloakingInternalDoc(
 		prefixBlocks,
 		isExplicit,
 	)
+	placeCallerSystemAsReminderDoc(doc, callerBlocks, isExplicit)
 	if strings.EqualFold(effectiveEntrypoint, config.ClaudeCloakEntrypointSDKCLI) {
 		if _, errTools := ensureClaudeSDKCLIEmptyToolsDoc(doc); errTools != nil {
 			return false, false, errTools

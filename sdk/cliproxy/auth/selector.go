@@ -1207,6 +1207,7 @@ func isAuthBlockedForModelForRequest(ctx context.Context, auth *Auth, model stri
 }
 
 func isAuthBlockedForModelWithOptions(ctx context.Context, auth *Auth, model string, now time.Time, ignoreTokenExpiry bool, clientHeaders ...http.Header) (bool, blockReason, time.Time) {
+	auth = authForModelQuota(auth, model, now)
 	if auth == nil {
 		return true, blockReasonOther, time.Time{}
 	}
@@ -1372,6 +1373,7 @@ type SessionAffinitySelector struct {
 	rebindOnQuotaOnly   bool
 	rebindOnNever       bool
 	rebindOnNeverModels atomic.Pointer[SessionRebindModels]
+	releaseSpill        bool
 }
 
 const (
@@ -1577,6 +1579,7 @@ type SessionCredentialAvailability struct {
 
 // SessionBindingForRequest separates temporary unavailability from a reason to reassign a binding.
 func SessionBindingForRequest(ctx context.Context, auth *Auth, model string, now time.Time, host SessionCredentialAvailability, clientHeaders ...http.Header) SessionBindingDecision {
+	auth = authForModelQuota(auth, model, now)
 	if auth == nil || auth.Disabled || auth.Status == StatusDisabled || (!host.ExpiresAt.IsZero() && !host.ExpiresAt.After(now)) {
 		return SessionAllowRebind
 	}
@@ -1793,6 +1796,9 @@ type SessionAffinityConfig struct {
 	SubagentAffinity *bool
 	RebindOn         string
 	RebindOnModels   []string
+	// ReleaseSpill releases a session bound to a negative-priority credential back to the
+	// highest available priority tier as soon as a credential there is available again.
+	ReleaseSpill bool
 }
 
 // NewSessionAffinitySelector creates a new session-aware selector.
@@ -1824,6 +1830,7 @@ func NewSessionAffinitySelectorWithConfig(cfg SessionAffinityConfig) *SessionAff
 		subagentAffinity:  subagentAffinity,
 		rebindOnQuotaOnly: rebindMode == SessionAffinityRebindOnQuota,
 		rebindOnNever:     rebindMode == SessionAffinityRebindOnNever,
+		releaseSpill:      cfg.ReleaseSpill,
 	}
 	cache.protectModel = selector.isPerModelRebindNever
 	selector.SetRebindOnModels(cfg.RebindOnModels)
@@ -1956,6 +1963,10 @@ func (s *SessionAffinitySelector) Pick(ctx context.Context, provider, model stri
 		return nil, err
 	}
 	fallbackAuths := highestPriorityAuths(available)
+	// With session-affinity-release-spill, a spill binding yields once a higher-priority credential is available.
+	demotedID := func(authID string) bool {
+		return s.releasesSpillBindingID(availabilityCandidates, authID, fallbackAuths)
+	}
 
 	modelKey := canonicalModelKey(model)
 	callerScope := sessionMetadataString(opts.Metadata, cliproxyexecutor.CallerScopeMetadataKey)
@@ -2099,7 +2110,7 @@ func (s *SessionAffinitySelector) Pick(ctx context.Context, provider, model stri
 	}
 	if cacheHit {
 		for _, auth := range available {
-			if auth.ID == cachedAuthID {
+			if auth.ID == cachedAuthID && !s.releasesSpillBinding(auth, fallbackAuths) {
 				if cachedCrossAccount && opts.Metadata != nil {
 					opts.Metadata[cliproxyexecutor.CrossAccountFailoverMetadataKey] = true
 				}
@@ -2108,7 +2119,7 @@ func (s *SessionAffinitySelector) Pick(ctx context.Context, provider, model stri
 				return s.pickWithAffinityReservation(ctx, provider, model, opts, available, auth, &reservation)
 			}
 		}
-		if s.rebindNeverForModel(model) || (isAG && cachedCrossAccount && !aliasAffinityOnly && isAntigravityBindingProvider(cachedProvider)) {
+		if (s.rebindNeverForModel(model) && !demotedID(cachedAuthID)) || (isAG && cachedCrossAccount && !aliasAffinityOnly && isAntigravityBindingProvider(cachedProvider)) {
 			bind(cachedAuthID, false, cachedCrossAccount, cachedProvider)
 			errBound := s.unavailableBoundAuthError(ctx, availabilityCandidates, model, opts, cachedAuthID, now)
 			entry.Infof("session-affinity: cache hit but bound auth unavailable, refusing failover | session=%s bound_auth=%s code=%s provider=%s model=%s", truncateSessionID(primaryID), cachedAuthID, errBound.Code, provider, model)
@@ -2129,7 +2140,7 @@ func (s *SessionAffinitySelector) Pick(ctx context.Context, provider, model stri
 		if opts.Metadata != nil && crossAccount {
 			opts.Metadata[cliproxyexecutor.CrossAccountFailoverMetadataKey] = true
 		}
-		if s.shouldPreserveBindingWhenUnavailable(ctx, availabilityCandidates, model, opts, cachedAuthID, now) {
+		if !demotedID(cachedAuthID) && s.shouldPreserveBindingWhenUnavailable(ctx, availabilityCandidates, model, opts, cachedAuthID, now) {
 			// The binding stays on its credential, so this request's switch is not recorded in it.
 			bind(cachedAuthID, false, cachedCrossAccount, cachedProvider)
 			entry.Infof("session-affinity: cache hit but auth transiently unavailable, failover without rebinding | session=%s bound_auth=%s failover_auth=%s provider=%s model=%s", truncateSessionID(primaryID), cachedAuthID, auth.ID, provider, model)
@@ -2190,7 +2201,7 @@ func (s *SessionAffinitySelector) Pick(ctx context.Context, provider, model stri
 		}
 		if parentAuthID, parentXA := s.cache.latestSessionAuthWithState(fallbackID, providers, callerScope); parentAuthID != "" {
 			for _, auth := range available {
-				if auth.ID == parentAuthID {
+				if auth.ID == parentAuthID && !s.releasesSpillBinding(auth, fallbackAuths) {
 					crossAccount := mergeReleasedCrossAccount(auth, parentXA)
 					if crossAccount && opts.Metadata != nil {
 						opts.Metadata[cliproxyexecutor.CrossAccountFailoverMetadataKey] = true
@@ -2233,7 +2244,7 @@ func (s *SessionAffinitySelector) Pick(ctx context.Context, provider, model stri
 		}
 		if fallbackHit {
 			for _, auth := range available {
-				if auth.ID == cachedAuthID {
+				if auth.ID == cachedAuthID && !s.releasesSpillBinding(auth, fallbackAuths) {
 					if !isSubagent || s.subagentAffinity {
 						crossAccount := mergeReleasedCrossAccount(auth, fallbackXA)
 						if crossAccount && opts.Metadata != nil {
@@ -2249,13 +2260,13 @@ func (s *SessionAffinitySelector) Pick(ctx context.Context, provider, model stri
 					}
 				}
 			}
-			if !isSubagent && !isFork && (s.rebindNeverForModel(model) || (isAG && fallbackXA && !fallbackAffinityOnly && isAntigravityBindingProvider(fallbackProvider))) {
+			if !isSubagent && !isFork && ((s.rebindNeverForModel(model) && !demotedID(cachedAuthID)) || (isAG && fallbackXA && !fallbackAffinityOnly && isAntigravityBindingProvider(fallbackProvider))) {
 				bind(cachedAuthID, false, fallbackXA, fallbackProvider)
 				errBound := s.unavailableBoundAuthError(ctx, availabilityCandidates, model, opts, cachedAuthID, now)
 				entry.Infof("session-affinity: fallback cache hit but bound auth unavailable, refusing failover | session=%s fallback=%s bound_auth=%s code=%s provider=%s model=%s", truncateSessionID(primaryID), truncateSessionID(fallbackID), cachedAuthID, errBound.Code, provider, model)
 				return nil, errBound
 			}
-			if !isSubagent && !isFork && s.shouldPreserveBindingWhenUnavailable(ctx, availabilityCandidates, model, opts, cachedAuthID, now) {
+			if !isSubagent && !isFork && !demotedID(cachedAuthID) && s.shouldPreserveBindingWhenUnavailable(ctx, availabilityCandidates, model, opts, cachedAuthID, now) {
 				auth, err := s.pickWithAffinityReservation(ctx, provider, model, opts, fallbackAuths, nil, &reservation)
 				if err != nil {
 					return nil, err
@@ -2590,6 +2601,31 @@ func (s *SessionAffinitySelector) pickAntigravityKeepaliveReadOnly(
 	return nil, errBound
 }
 
+// releasesSpillBinding reports a session binding that routing.session-affinity-release-spill
+// gives up: a negative-priority (spill) credential while a credential of a higher priority is
+// available again (best is the highest available tier).
+func (s *SessionAffinitySelector) releasesSpillBinding(auth *Auth, best []*Auth) bool {
+	if s == nil || !s.releaseSpill || auth == nil || len(best) == 0 {
+		return false
+	}
+	priority := authPriority(auth)
+	return priority < 0 && priority < authPriority(best[0])
+}
+
+// releasesSpillBindingID applies releasesSpillBinding to a bound credential ID, which may
+// itself be unavailable and so absent from best.
+func (s *SessionAffinitySelector) releasesSpillBindingID(candidates []*Auth, authID string, best []*Auth) bool {
+	if s == nil || !s.releaseSpill {
+		return false
+	}
+	for _, auth := range candidates {
+		if auth != nil && auth.ID == authID {
+			return s.releasesSpillBinding(auth, best)
+		}
+	}
+	return false
+}
+
 func (s *SessionAffinitySelector) pickLCP(ctx context.Context, provider, model string, opts cliproxyexecutor.Options, auths []*Auth, entry *log.Entry, reservation **weightedReservation, isKeepalive bool) (*Auth, bool, error) {
 	if s == nil || s.matcher == nil {
 		return nil, false, nil
@@ -2737,10 +2773,11 @@ func (s *SessionAffinitySelector) pickLCP(ctx context.Context, provider, model s
 		entry.Infof("session-affinity: keepalive LCP bound auth unavailable, refusing failover | session=%s bound_auth=%s code=%s provider=%s model=%s", truncateSessionID(keepaliveSessionID), boundAuthID, errBound.Code, provider, model)
 		return nil, true, errBound
 	}
+	fallbackAuths := highestPriorityAuths(available)
 	if ok {
 		matchedCrossAccount = match.CrossAccount
 		for _, auth := range available {
-			if auth == nil || auth.ID != match.AuthID {
+			if auth == nil || auth.ID != match.AuthID || s.releasesSpillBinding(auth, fallbackAuths) {
 				continue
 			}
 			if match.SessionID != "" {
@@ -2787,7 +2824,7 @@ func (s *SessionAffinitySelector) pickLCP(ctx context.Context, provider, model s
 			return picked, true, errPick
 		}
 
-		if !match.IsFork && s.rebindNeverForModel(model) && match.AuthID != "" {
+		if !match.IsFork && s.rebindNeverForModel(model) && match.AuthID != "" && !s.releasesSpillBindingID(availabilityCandidates, match.AuthID, fallbackAuths) {
 			if bindRes, boundOK := s.matcher.BindFingerprintsWithSessionIDIfNotReleased(matchedNamespace, fingerprints, tailFingerprints, envDigest, minPrefixLength, match.AuthID, match.SessionID, startGen); boundOK && bindRes.SessionID != "" {
 				opts.Metadata[cliproxyexecutor.LCPAffinitySessionIDMetadataKey] = bindRes.SessionID
 				opts.Metadata[cliproxyexecutor.CanonicalSessionIDMetadataKey] = bindRes.SessionID
@@ -2830,7 +2867,7 @@ func (s *SessionAffinitySelector) pickLCP(ctx context.Context, provider, model s
 		} else if match.PreviousAuthID != "" {
 			failedOverFromAuthID = match.PreviousAuthID
 		}
-		if !match.IsFork && match.AuthID != "" && s.shouldPreserveBindingWhenUnavailable(ctx, availabilityCandidates, model, opts, match.AuthID, now) {
+		if !match.IsFork && match.AuthID != "" && !s.releasesSpillBindingID(availabilityCandidates, match.AuthID, fallbackAuths) && s.shouldPreserveBindingWhenUnavailable(ctx, availabilityCandidates, model, opts, match.AuthID, now) {
 			preservedAuthID = match.AuthID
 		}
 	}
@@ -2842,7 +2879,6 @@ func (s *SessionAffinitySelector) pickLCP(ctx context.Context, provider, model s
 	if errAvailable != nil {
 		return nil, true, errAvailable
 	}
-	fallbackAuths := highestPriorityAuths(available)
 	auth, errPick := s.pickWithAffinityReservation(ctx, provider, model, opts, fallbackAuths, nil, reservation)
 	if errPick != nil {
 		return nil, true, errPick

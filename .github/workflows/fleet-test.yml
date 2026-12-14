@@ -1,0 +1,25 @@
+name: fleet-test
+on:
+  push:
+    branches: ["fleet/**"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - run: go build ./...
+      - shell: bash
+        run: go test -p 2 -count=1 ./... 2>&1 | tee test.log
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-log
+          path: test.log
